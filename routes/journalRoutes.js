@@ -1,15 +1,28 @@
 const express = require("express");
 const router = express.Router();
-
-const { createJournal, getUserJournal, getHistory, getJournalById, updateJournal, deleteJournal } = require("../controllers/journalController");
-
 const { protect } = require("../middleware/authMiddleware");
+const {
+  createJournal,
+  getUserJournal,
+  getJournalById,
+  updateJournal,
+  deleteJournal,
+  getDashboardStats,
+  getBurnoutTrend,
+  getCalendarHeatmap,
+  getRecommendationActivities,
+  getAnalytics,
+} = require("../controllers/journalController");
 
-router.post("/add", protect, createJournal);
-router.get("/all", protect, getUserJournal);
-router.get("/history", protect, getHistory);
+router.post("/", protect, createJournal);
+router.get("/", protect, getUserJournal);
+router.get("/dashboard/stats", protect, getDashboardStats);
+router.get("/dashboard/trend", protect, getBurnoutTrend);
+router.get("/dashboard/calendar", protect, getCalendarHeatmap);
+router.get("/dashboard/recommendations", protect, getRecommendationActivities);
+router.get("/analytics/data", protect, getAnalytics);
 router.get("/:id", protect, getJournalById);
-router.put("/update/:id", protect, updateJournal);
-router.delete("/delete/:id", protect, deleteJournal);
+router.put("/:id", protect, updateJournal);
+router.delete("/:id", protect, deleteJournal);
 
 module.exports = router;

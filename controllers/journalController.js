@@ -1,139 +1,88 @@
-const Journal = require("../models/Journal");
+const journalService = require("../services/journalServices");
 
-const createJournal = async (req, res) => {
+const handle = (fn) => async (req, res) => {
   try {
-    const { title, journal_text, date, time } = req.body;
-
-    if (!title || !journal_text || !date || !time) {
-      return res.status(400).json({
-        message: "Title, journal text, date, and time are required",
-      });
-    }
-
-    const newJournal = await Journal.create({
-      userId: req.user._id,
-      title,
-      journal_text,
-      date,
-      time,
-    });
-
-    res.status(201).json({
-      message: "Journal created successfully",
-      journal: newJournal,
-    });
+    await fn(req, res);
   } catch (error) {
-    res.status(500).json({
-      message: "Error creating journal",
-      error: error.message,
-    });
+    if (error.response) {
+      return res
+        .status(502)
+        .json({ message: "ML service error", detail: error.response.data });
+    }
+    res.status(500).json({ message: error.message || "Server error" });
   }
 };
 
-const getUserJournal = async (req, res) => {
-  try {
-    const journals = await Journal.find({
-      userId: req.user._id,
-    }).sort({ createdAt: -1 });
-
-    res.status(200).json({
-      message: "User journals fetched successfully",
-      count: journals.length,
-      journals,
-    });
-  } catch (error) {
-    res.status(500).json({
-      message: "Error fetching user journals",
-      error: error.message,
-    });
+exports.createJournal = handle(async (req, res) => {
+  const { title, journal_text } = req.body;
+  if (!title || !journal_text) {
+    return res
+      .status(400)
+      .json({ message: "Title and journal text are required" });
   }
-};
+  const result = await journalService.create(req.user._id, req.body);
+  res.status(201).json({ message: "Journal created successfully", ...result });
+});
 
-const getHistory = async (req, res) => {
-  try {
-    const { search, status } = req.query;
-    
-    let query = { userId: req.user._id };
+exports.getUserJournal = handle(async (req, res) => {
+  res.status(200).json(await journalService.list(req.user._id, req.query));
+});
 
-    if (status && status !== 'All') {
-      query.status = status;
-    }
+exports.getJournalById = handle(async (req, res) => {
+  const journal = await journalService.getById(req.user._id, req.params.id);
+  if (!journal) return res.status(404).json({ message: "Journal not found" });
+  res.status(200).json({ journal });
+});
 
-    if (search) {
-      query.$or = [
-        { title: { $regex: search, $options: 'i' } },
-        { journal_text: { $regex: search, $options: 'i' } }
-      ];
-    }
+exports.updateJournal = handle(async (req, res) => {
+  const journal = await journalService.update(
+    req.user._id,
+    req.params.id,
+    req.body,
+  );
+  if (!journal) return res.status(404).json({ message: "Journal not found" });
+  res.status(200).json({ message: "Journal updated", journal });
+});
 
-    const journals = await Journal.find(query).sort({ createdAt: -1 });
+exports.deleteJournal = handle(async (req, res) => {
+  const journal = await journalService.remove(req.user._id, req.params.id);
+  if (!journal) return res.status(404).json({ message: "Journal not found" });
+  res.status(200).json({ message: "Journal deleted" });
+});
 
-    res.status(200).json({
-      message: "History fetched successfully",
-      count: journals.length,
-      journals,
-    });
-  } catch (error) {
-    res.status(500).json({
-      message: "Error fetching history",
-      error: error.message,
-    });
+exports.getDashboardStats = handle(async (req, res) => {
+  res.status(200).json(await journalService.getDashboardStats(req.user._id));
+});
+
+exports.getBurnoutTrend = handle(async (req, res) => {
+  const data = await journalService.getBurnoutTrend(
+    req.user._id,
+    Number(req.query.days) || 14,
+  );
+  res.status(200).json({ data });
+});
+
+exports.getCalendarHeatmap = handle(async (req, res) => {
+  const data = await journalService.getCalendarHeatmap(req.user._id);
+  res.status(200).json({ data });
+});
+
+exports.getRecommendationActivities = handle(async (req, res) => {
+  const recommendations = await journalService.getRecommendationActivities(
+    req.user._id,
+  );
+  res.status(200).json({ recommendations });
+});
+
+exports.getAnalytics = handle(async (req, res) => {
+  const { granularity = "week", periods = 10 } = req.query;
+  if (!["day", "week", "month"].includes(granularity)) {
+    return res.status(400).json({ message: "Invalid granularity" });
   }
-};
-
-const getJournalById = async (req, res) => {
-  try {
-    const journalId = req.params.id;
-    const journal = await Journal.findOne({ _id: journalId, userId: req.user._id });
-
-    if (!journal) {
-      return res.status(404).json({ message: "Journal not found" });
-    }
-
-    res.status(200).json({ message: "Journal fetched successfully", journal });
-  } catch (error) {
-    res.status(500).json({ message: "Error fetching journal", error: error.message });
-  }
-};
-
-const updateJournal = async (req, res) => {
-  try {
-    const { title, journal_text, date, time } = req.body;
-    const journalId = req.params.id;
-
-    const journal = await Journal.findOneAndUpdate(
-      { _id: journalId, userId: req.user._id },
-      { title, journal_text, date, time },
-      { new: true, runValidators: true }
-    );
-
-    if (!journal) {
-      return res.status(404).json({ message: "Journal not found or unauthorized" });
-    }
-
-    res.status(200).json({ message: "Journal updated successfully", journal });
-  } catch (error) {
-    res.status(500).json({ message: "Error updating journal", error: error.message });
-  }
-};
-
-const deleteJournal = async (req, res) => {
-  try {
-    const journalId = req.params.id;
-    
-    const journal = await Journal.findOneAndDelete({ 
-      _id: journalId, 
-      userId: req.user._id 
-    });
-
-    if (!journal) {
-      return res.status(404).json({ message: "Journal not found or unauthorized" });
-    }
-
-    res.status(200).json({ message: "Journal deleted successfully" });
-  } catch (error) {
-    res.status(500).json({ message: "Error deleting journal", error: error.message });
-  }
-};
-
-module.exports = { createJournal, getUserJournal, getHistory, getJournalById, updateJournal, deleteJournal };
+  const data = await journalService.getAnalytics(
+    req.user._id,
+    granularity,
+    Number(periods),
+  );
+  res.status(200).json({ granularity, data });
+});

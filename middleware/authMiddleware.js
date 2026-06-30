@@ -7,7 +7,10 @@ const protect = async (req, res, next) => {
   // 1. Ambil token dari Cookie atau Header
   if (req.cookies && req.cookies.token) {
     token = req.cookies.token;
-  } else if (req.headers.authorization && req.headers.authorization.startsWith("Bearer")) {
+  } else if (
+    req.headers.authorization &&
+    req.headers.authorization.startsWith("Bearer")
+  ) {
     token = req.headers.authorization.split(" ")[1];
   }
 
@@ -25,7 +28,15 @@ const protect = async (req, res, next) => {
     // 4. Pengaman jika user bernilai null (tidak ditemukan)
     if (!req.user) {
       return res.status(401).json({
-        message: "Access denied! Account owner of this token has been deleted from the database.",
+        message:
+          "Access denied! Account owner of this token has been deleted from the database.",
+      });
+    }
+
+    // Pastikan akun user masih dalam status aktif
+    if (!req.user.is_active) {
+      return res.status(403).json({
+        message: "Access denied! Account is deactivated or inactive.",
       });
     }
 

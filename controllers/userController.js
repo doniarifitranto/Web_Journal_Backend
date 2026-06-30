@@ -65,16 +65,31 @@ const login = async (req, res) => {
       return res.status(400).json({ message: "Email does not exist" });
     }
 
+    // Cek apakah akun aktif
+    if (!user.is_active) {
+      return res
+        .status(403)
+        .json({ message: "Account is deactivated or inactive" });
+    }
+
     const isPasswordMatch = await bcrypt.compare(password, user.password);
     if (!isPasswordMatch) {
       return res.status(400).json({ message: "Invalid password" });
     }
 
     // Generate access token (15 menit)
-    const accessToken = jwt.sign({ id: user._id, username: user.username }, process.env.JWT_SECRET, { expiresIn: "15m" });
+    const accessToken = jwt.sign(
+      { id: user._id, username: user.username },
+      process.env.JWT_SECRET,
+      { expiresIn: "15m" },
+    );
 
     // Generate refresh token (7 hari)
-    const refreshToken = jwt.sign({ id: user._id }, process.env.REFRESH_TOKEN_SECRET, { expiresIn: "7d" });
+    const refreshToken = jwt.sign(
+      { id: user._id },
+      process.env.REFRESH_TOKEN_SECRET,
+      { expiresIn: "7d" },
+    );
 
     // Simpan refresh token ke database
     user.refreshToken = refreshToken;
@@ -99,7 +114,9 @@ const refresh = async (req, res) => {
     const { refreshToken } = req.cookies;
 
     if (!refreshToken) {
-      return res.status(401).json({ message: "No refresh token, please login again" });
+      return res
+        .status(401)
+        .json({ message: "No refresh token, please login again" });
     }
 
     // Verifikasi refresh token
@@ -107,17 +124,32 @@ const refresh = async (req, res) => {
     try {
       decoded = jwt.verify(refreshToken, process.env.REFRESH_TOKEN_SECRET);
     } catch (err) {
-      return res.status(401).json({ message: "Refresh token invalid or expired, please login again" });
+      return res.status(401).json({
+        message: "Refresh token invalid or expired, please login again",
+      });
     }
 
     // Cari user & pastikan refresh token cocok dengan yang di DB
     const user = await User.findById(decoded.id);
     if (!user || user.refreshToken !== refreshToken) {
-      return res.status(401).json({ message: "Refresh token not recognized, please login again" });
+      return res
+        .status(401)
+        .json({ message: "Refresh token not recognized, please login again" });
+    }
+
+    // Pastikan saat refresh token, akun masih dalam keadaan aktif
+    if (!user.is_active) {
+      return res
+        .status(403)
+        .json({ message: "Account is deactivated or inactive" });
     }
 
     // Generate access token baru
-    const newAccessToken = jwt.sign({ id: user._id, username: user.username }, process.env.JWT_SECRET, { expiresIn: "15m" });
+    const newAccessToken = jwt.sign(
+      { id: user._id, username: user.username },
+      process.env.JWT_SECRET,
+      { expiresIn: "15m" },
+    );
 
     // Set access token baru ke cookie
     res.cookie("token", newAccessToken, accessCookieOptions);
@@ -158,9 +190,17 @@ const logout = async (req, res) => {
       await User.findOneAndUpdate({ refreshToken }, { refreshToken: null });
     }
 
-    // Hapus kedua cookie
-    res.clearCookie("token", { httpOnly: true, sameSite: "lax" });
-    res.clearCookie("refreshToken", { httpOnly: true, sameSite: "lax" });
+    // clearCookie HARUS menggunakan opsi yang sama persis dengan saat set
+    res.clearCookie("token", {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+    });
+    res.clearCookie("refreshToken", {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+    });
 
     res.status(200).json({ message: "Logged out successfully" });
   } catch (error) {

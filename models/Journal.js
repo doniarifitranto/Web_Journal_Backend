@@ -1,9 +1,9 @@
-const moongoose = require("mongoose");
+const mongoose = require("mongoose");
 
-const journalSchema = new moongoose.Schema(
+const journalSchema = new mongoose.Schema(
   {
     userId: {
-      type: moongoose.Schema.Types.ObjectId,
+      type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       required: true,
     },
@@ -15,26 +15,13 @@ const journalSchema = new moongoose.Schema(
       type: String,
       required: [true, "Journal text is required"],
     },
-    date: {
-      type: String,
-      required: true,
-    },
-    time: {
-      type: String,
-      required: true,
-    },
     sentiment: {
       type: Number,
-      default: 0,
+      required: true,
     },
-    status: {
-      type: String,
-      enum: ["Burnout", "At risk", "Healthy", ""],
-      default: "",
-    },
-    burnout_precentage: {
+    burnout_percentage: {
       type: Number,
-      default: 0,
+      required: true,
     },
   },
   {
@@ -42,4 +29,6 @@ const journalSchema = new moongoose.Schema(
   },
 );
 
-module.exports = moongoose.model("Journal", journalSchema);
+journalSchema.index({ userId: 1, createdAt: -1 });
+
+module.exports = mongoose.model("Journal", journalSchema);
