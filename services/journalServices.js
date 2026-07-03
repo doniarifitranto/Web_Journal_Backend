@@ -1,4 +1,5 @@
 const Journal = require("../models/Journal");
+const exceljs = require("exceljs");
 const { analyzeSentiment, predictBurnout } = require("../utils/mlClient");
 const {
   getBurnoutLabel,
@@ -56,7 +57,7 @@ async function create(userId, { title, journal_text }) {
 
   return {
     journal: withLabel(newJournal),
-    recommendations: getRecommendations(features),
+    recommendations: getRecommendations(features, burnoutPercentage),
   };
 }
 
@@ -193,9 +194,20 @@ async function getDashboardStats(userId) {
 
 async function getBurnoutTrend(userId, days = 14) {
   const journals = await getJournalsSince(userId, days);
-  const map = new Map(
-    journals.map((j) => [toDateString(j.createdAt), j.burnout_percentage]),
-  );
+  
+  const groups = new Map();
+  journals.forEach((j) => {
+    const key = toDateString(j.createdAt);
+    if (!groups.has(key)) groups.set(key, { sum: 0, count: 0 });
+    const entry = groups.get(key);
+    entry.sum += j.burnout_percentage;
+    entry.count += 1;
+  });
+
+  const map = new Map();
+  groups.forEach((value, key) => {
+    map.set(key, value.sum / value.count);
+  });
 
   const result = [];
   for (let i = days - 1; i >= 0; i--) {
@@ -244,7 +256,8 @@ async function getCalendarHeatmap(userId) {
 async function getRecommendationActivities(userId) {
   const journals = await getJournalsSince(userId, 30);
   if (journals.length === 0) return [];
-  return getRecommendations(computeFeatures(journals));
+  const latestBurnout = journals[0].burnout_percentage || 0;
+  return getRecommendations(computeFeatures(journals), latestBurnout);
 }
 
 async function getAnalytics(userId, granularity = "week", periods = 10) {
@@ -258,6 +271,58 @@ async function getAnalytics(userId, granularity = "week", periods = 10) {
   return aggregateByGranularity(journals, granularity);
 }
 
+async function generateExportData(userId, period) {
+  const daysBack = period === "month" ? 30 : 7;
+  const journals = await getJournalsSince(userId, daysBack);
+  
+  const groups = new Map();
+  journals.forEach(j => {
+    const date = new Date(j.createdAt).toISOString().split("T")[0];
+    if (!groups.has(date)) groups.set(date, []);
+    groups.get(date).push(j);
+  });
+  
+  const results = Array.from(groups.entries())
+    .sort(([a], [b]) => (a > b ? 1 : -1))
+    .map(([date, entries]) => {
+      const avgSentiment = entries.reduce((sum, e) => sum + e.sentiment, 0) / entries.length;
+      const avgBurnout = entries.reduce((sum, e) => sum + e.burnout_percentage, 0) / entries.length;
+      return {
+        date,
+        sentiment: Number(avgSentiment.toFixed(2)),
+        burnout: Number(avgBurnout.toFixed(2)),
+        count: entries.length
+      };
+    });
+
+  // Create Excel Workbook
+  const workbook = new exceljs.Workbook();
+  const worksheet = workbook.addWorksheet('Analytics Report');
+
+  // Define Columns
+  worksheet.columns = [
+    { header: 'Tanggal', key: 'date', width: 20 },
+    { header: 'Nilai Sentimen', key: 'sentiment', width: 20 },
+    { header: 'Probabilitas Burnout (%)', key: 'burnout', width: 25 },
+    { header: 'Jumlah Jurnal', key: 'count', width: 15 }
+  ];
+
+  // Style Header Row
+  worksheet.getRow(1).font = { bold: true };
+  worksheet.getRow(1).fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FFE0E0E0' }
+  };
+
+  // Add Rows
+  worksheet.addRows(results);
+
+  // Return buffer
+  const buffer = await workbook.xlsx.writeBuffer();
+  return buffer;
+}
+
 module.exports = {
   create,
   list,
@@ -269,4 +334,6 @@ module.exports = {
   getCalendarHeatmap,
   getRecommendationActivities,
   getAnalytics,
+  getJournalsSince,
+  generateExportData,
 };

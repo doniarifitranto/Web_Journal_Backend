@@ -86,3 +86,12 @@ exports.getAnalytics = handle(async (req, res) => {
   );
   res.status(200).json({ granularity, data });
 });
+
+exports.getExportData = handle(async (req, res) => {
+  const { period = "week" } = req.query;
+  const excelBuffer = await journalService.generateExportData(req.user._id, period);
+
+  res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  res.setHeader("Content-Disposition", 'attachment; filename="analytics-report.xlsx"');
+  res.status(200).send(excelBuffer);
+});

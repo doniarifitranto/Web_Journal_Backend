@@ -1,3 +1,5 @@
+const { RECOMMENDATION_DATA } = require("../constants/recommendations");
+
 function getBurnoutLabel(percentage) {
   if (percentage >= 70) return "Burnout";
   if (percentage >= 40) return "At risk";
@@ -110,39 +112,16 @@ function computeFeatures(allJournals) {
   };
 }
 
-function getRecommendations(features) {
-  const recs = [];
-
-  if (features.midnight_publish_ratio > 0.3) {
-    recs.push({
-      title: "Evening Reflection",
-      duration: "3 mins",
-      reason: "Sering menulis larut malam",
-    });
+function getRecommendations(features, burnoutPercentage = 0) {
+  let tier;
+  if (burnoutPercentage >= 71) {
+    tier = RECOMMENDATION_DATA.tier_3;
+  } else if (burnoutPercentage >= 36) {
+    tier = RECOMMENDATION_DATA.tier_2;
+  } else {
+    tier = RECOMMENDATION_DATA.tier_1;
   }
-  if (features.avg_sentiment_7d < -0.2) {
-    recs.push({
-      title: "Mindful Breathing",
-      duration: "5 mins",
-      reason: "Mood minggu ini cenderung rendah",
-    });
-  }
-  if (features.consecutive_days <= -3) {
-    recs.push({
-      title: "Guided Meditation",
-      duration: "10 mins",
-      reason: "Beberapa hari berturut-turut mood kurang baik",
-    });
-  }
-  if (recs.length === 0) {
-    recs.push({
-      title: "Guided Meditation",
-      duration: "10 mins",
-      reason: "Rekomendasi umum",
-    });
-  }
-
-  return recs;
+  return tier;
 }
 
 function getISOWeekKey(date) {

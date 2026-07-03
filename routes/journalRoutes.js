@@ -12,6 +12,7 @@ const {
   getCalendarHeatmap,
   getRecommendationActivities,
   getAnalytics,
+  getExportData,
 } = require("../controllers/journalController");
 
 router.post("/", protect, createJournal);
@@ -21,6 +22,7 @@ router.get("/dashboard/trend", protect, getBurnoutTrend);
 router.get("/dashboard/calendar", protect, getCalendarHeatmap);
 router.get("/dashboard/recommendations", protect, getRecommendationActivities);
 router.get("/analytics/data", protect, getAnalytics);
+router.get("/export", protect, getExportData);
 router.get("/:id", protect, getJournalById);
 router.put("/:id", protect, updateJournal);
 router.delete("/:id", protect, deleteJournal);
