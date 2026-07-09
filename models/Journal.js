@@ -19,10 +19,6 @@ const journalSchema = new mongoose.Schema(
       type: Number,
       required: true,
     },
-    burnout_percentage: {
-      type: Number,
-      required: true,
-    },
   },
   {
     timestamps: true,
