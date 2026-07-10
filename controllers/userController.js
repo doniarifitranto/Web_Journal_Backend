@@ -26,11 +26,15 @@ const register = async (req, res) => {
       return res.status(400).json({ message: "Please fill all fields" });
     }
 
-    const userExists = await User.findOne({
-      $or: [{ email }, { username }],
-    });
+    if (password.length < 8) {
+      return res
+        .status(400)
+        .json({ message: "Password must be at least 8 characters" });
+    }
+
+    const userExists = await User.findOne({ email });
     if (userExists) {
-      return res.status(400).json({ message: "User already exists" });
+      return res.status(400).json({ message: "Email already registered" });
     }
 
     const salt = await bcrypt.genSalt(10);
@@ -102,6 +106,7 @@ const login = async (req, res) => {
     res.status(200).json({
       message: "Login successful",
       user: { id: user._id, username: user.username, email: user.email },
+      token: accessToken,
     });
   } catch (error) {
     res.status(500).json({ message: "Server error" });
