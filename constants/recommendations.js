@@ -1,50 +1,4 @@
 const RECOMMENDATION_DATA = {
-  tier_1: {
-    level: "Burnout Rendah",
-    range: [0, 35],
-    focus: "Refleksi & Pencegahan",
-    description:
-      "User belum stres berat, masih punya kapasitas kognitif untuk mengetik atau membaca.",
-    activities: [
-      {
-        id: "gratitude_jar",
-        title: "Toples Rasa Syukur (Gratitude Jar)",
-        type: "interactive_input",
-        description: "Latih pikiranmu untuk melihat hal-hal positif dengan menuliskan tiga hal kecil yang kamu syukuri hari ini. Mempraktikkan rasa syukur terbukti ampuh untuk meningkatkan mood dan menggeser fokus dari stres harian ke momen-momen bermakna.",
-        config: {
-          maxInputs: 3,
-          animationType: "scale_into_jar",
-        },
-      },
-      {
-        id: "affirmation_card_swipe",
-        title: "Affirmation Card Swipe",
-        type: "swipe_cards",
-        description: "Dapatkan dorongan semangat melalui kumpulan afirmasi positif ini. Geser kartu satu per satu untuk meresapi kata-kata yang dirancang khusus untuk membangun kembali rasa percaya diri dan ketenangan batinmu.",
-        config: {
-          cards: [
-            "Aku sudah melakukan yang terbaik hari ini.",
-            "Istirahat adalah bagian dari produktivitas.",
-            "Tidak apa-apa jika hari ini tidak berjalan sesuai rencana.",
-          ],
-        },
-      },
-      {
-        id: "micro_habit_checklist",
-        title: "Interactive Micro-Habit Checklist",
-        type: "checklist",
-        description:
-          "Jaga momentum positifmu dengan menyelesaikan tugas-tugas kecil yang mudah dilakukan. Checklist ini membantu kamu tetap produktif tanpa merasa terbebani, memberikan sensasi pencapaian kecil yang berarti.",
-        config: {
-          items: [
-            "Minum air putih",
-            "Lihat tanaman hijau",
-            "Peregangan 1 menit",
-          ],
-        },
-      },
-    ],
-  },
   tier_2: {
     level: "Burnout Sedang",
     range: [36, 70],
@@ -78,7 +32,8 @@ const RECOMMENDATION_DATA = {
         id: "54321_grounding",
         title: "5-4-3-2-1 Grounding Technique",
         type: "stepper",
-        description: "Teknik 5-4-3-2-1 membantu menarik pikiranmu yang sedang cemas kembali ke momen saat ini (mindfulness). Melalui identifikasi objek di sekitarmu menggunakan panca indera, kamu bisa memutus siklus kepanikan dengan cepat.",
+        description:
+          "Teknik 5-4-3-2-1 membantu menarik pikiranmu yang sedang cemas kembali ke momen saat ini (mindfulness). Melalui identifikasi objek di sekitarmu menggunakan panca indera, kamu bisa memutus siklus kepanikan dengan cepat.",
         config: {
           steps: [
             "Sebutkan 5 benda yang kamu lihat.",
