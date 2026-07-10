@@ -1,4 +1,5 @@
 const Journal = require("../models/Journal");
+const AIPrediction = require("../models/AIPrediction");
 const exceljs = require("exceljs");
 const { analyzeSentiment, predictBurnout } = require("../utils/mlClient");
 const {
@@ -14,18 +15,31 @@ const roundBurnoutPercentage = (value) =>
     ? Number(value.toFixed(2))
     : value;
 
-const withLabel = (journal) => {
-  const journalObject = journal.toObject();
-  if (typeof journalObject.burnout_percentage === "number") {
-    journalObject.burnout_percentage = roundBurnoutPercentage(
-      journalObject.burnout_percentage,
-    );
+// NEW: sentiment-based label, replaces burnout-based labels on journals.
+// -1 to -0.25  -> "Bad"
+// -0.24 to 0.24 -> "Neutral"
+// 0.25 to 1     -> "Good"
+function getSentimentLabel(sentiment) {
+  if (typeof sentiment !== "number" || !Number.isFinite(sentiment)) {
+    return null;
   }
-  return {
-    ...journalObject,
-    burnout_label: getBurnoutLabel(journalObject.burnout_percentage),
-  };
-};
+  if (sentiment <= -0.25) return "Bad";
+  if (sentiment <= 0.24) return "Neutral";
+  return "Good";
+}
+
+// Helper: add `sentiment_label` to a journal object
+function withSentimentLabel(journal) {
+  const obj = journal.toObject ? journal.toObject() : { ...journal };
+  obj.sentiment_label = getSentimentLabel(obj.sentiment);
+  return obj;
+}
+
+// Helper: convert burnout percentage to label (used in responses)
+function withBurnoutLabel(percentage) {
+  if (percentage === null || percentage === undefined) return null;
+  return getBurnoutLabel(roundBurnoutPercentage(percentage));
+}
 
 async function getJournalsSince(userId, days) {
   const since = new Date();
@@ -35,28 +49,43 @@ async function getJournalsSince(userId, days) {
   });
 }
 
-async function create(userId, { title, journal_text }) {
-  const sentimentScore = await analyzeSentiment(journal_text);
-
+// NEW HELPER (CHANGED): recalculates burnout based on current journal state
+// and writes a fresh AIPrediction snapshot. Called after ANY journal mutation
+// (create, update, delete) since all three change the underlying feature set.
+async function recalculateBurnoutPrediction(userId) {
   const journals = await getJournalsSince(userId, 30);
-  const allJournals = [
-    ...journals,
-    { sentiment: sentimentScore, createdAt: new Date() },
-  ];
+  const features = computeFeatures(journals);
+  // If there are no journals in the window, the burnout probability
+  // should be 0 (reset). Otherwise call the ML service.
+  let burnoutPercentage = null;
+  if (!journals || journals.length === 0) {
+    burnoutPercentage = 0;
+  } else {
+    burnoutPercentage = await predictBurnout(features);
+  }
 
-  const features = computeFeatures(allJournals);
-  const burnoutPercentage = await predictBurnout(features);
+  await AIPrediction.create({ userId, burnout_percentage: burnoutPercentage });
+
+  return { burnoutPercentage, features };
+}
+
+async function create(userId, { title, journal_text }) {
+  const sentimentScore = await analyzeSentiment(`${journal_text} ${title}`);
 
   const newJournal = await Journal.create({
     userId,
     title,
     journal_text,
     sentiment: sentimentScore,
-    burnout_percentage: burnoutPercentage,
   });
 
+  const { burnoutPercentage, features } =
+    await recalculateBurnoutPrediction(userId);
+
   return {
-    journal: withLabel(newJournal),
+    // CHANGED: journal now carries sentiment_label instead of nothing
+    journal: withSentimentLabel(newJournal),
+    burnout: withBurnoutLabel(burnoutPercentage),
     recommendations: getRecommendations(features, burnoutPercentage),
   };
 }
@@ -71,9 +100,49 @@ async function list(userId, { label, search, page = 1, limit = 10 }) {
   }
 
   const all = await Journal.find(query).sort({ createdAt: -1 });
-  let result = all.map(withLabel);
-  if (label && label !== "All")
-    result = result.filter((j) => j.burnout_label === label);
+
+  // Attach sentiment_label and burnout_label to each journal.
+  // Burnout label is derived from the most recent AIPrediction at-or-before
+  // the journal's createdAt; fall back to latest prediction if none exist.
+  const predictions = await AIPrediction.find({ userId }).sort({
+    createdAt: 1,
+  });
+
+  const result = all.map((j) => {
+    const obj = withSentimentLabel(j);
+
+    const jDate = new Date(j.createdAt);
+    let matched = null;
+    for (let i = predictions.length - 1; i >= 0; i--) {
+      if (new Date(predictions[i].createdAt) <= jDate) {
+        matched = predictions[i];
+        break;
+      }
+    }
+    if (!matched && predictions.length > 0)
+      matched = predictions[predictions.length - 1];
+
+    obj.burnout_label = matched
+      ? getBurnoutLabel(matched.burnout_percentage)
+      : null;
+
+    return obj;
+  });
+
+  if (label && label !== "All") {
+    // Accept both sentiment labels (Good/Neutral/Bad) and burnout labels
+    const sentimentLabels = new Set(["Good", "Neutral", "Bad"]);
+    if (sentimentLabels.has(label)) {
+      const filtered = result.filter((j) => j.sentiment_label === label);
+      result.length = 0;
+      result.push(...filtered);
+    } else {
+      // frontend expects filter values like 'Burnout', 'At risk', 'Healthy'
+      const filtered = result.filter((j) => j.burnout_label === label);
+      result.length = 0;
+      result.push(...filtered);
+    }
+  }
 
   const skip = (Number(page) - 1) * Number(limit);
   return {
@@ -89,19 +158,40 @@ async function list(userId, { label, search, page = 1, limit = 10 }) {
 
 async function getById(userId, id) {
   const journal = await Journal.findOne({ _id: id, userId });
-  return journal ? withLabel(journal) : null;
+  // CHANGED: no burnout attached — just return the journal itself.
+  return journal ? journal.toObject() : null;
 }
 
 async function update(userId, id, { title, journal_text }) {
-  return Journal.findOneAndUpdate(
+  const sentimentScore = await analyzeSentiment(`${journal_text} ${title}`);
+
+  const updatedJournal = await Journal.findOneAndUpdate(
     { _id: id, userId },
-    { title, journal_text },
+    { title, journal_text, sentiment: sentimentScore },
     { new: true },
   );
+
+  // CHANGED: update() now recalculates burnout, since editing a journal
+  // changes the feature set just as much as creating one does. Previously
+  // this function didn't touch AIPrediction at all.
+  if (updatedJournal) {
+    await recalculateBurnoutPrediction(userId);
+  }
+
+  return updatedJournal;
 }
 
 async function remove(userId, id) {
-  return Journal.findOneAndDelete({ _id: id, userId });
+  const deletedJournal = await Journal.findOneAndDelete({ _id: id, userId });
+
+  // CHANGED: remove() now recalculates burnout too — deleting a journal
+  // changes the aggregate feature set (e.g. avg_sentiment_30d), so the
+  // "current" burnout score is stale until recomputed.
+  if (deletedJournal) {
+    await recalculateBurnoutPrediction(userId);
+  }
+
+  return deletedJournal;
 }
 
 async function getDashboardStats(userId) {
@@ -110,10 +200,17 @@ async function getDashboardStats(userId) {
     getJournalsSince(userId, 30),
   ]);
 
+  const prediction = await AIPrediction.findOne({ userId }).sort({
+    createdAt: -1,
+  });
+
+  // CHANGED: guard against no prediction existing yet (new user).
+  const burnout_probability = prediction ? prediction.burnout_percentage : null;
+
   if (journals.length === 0) {
     return {
       total_journal: totalJournal,
-      burnout_probability: null,
+      burnout_probability: roundBurnoutPercentage(burnout_probability),
       burnout_change_this_week: null,
       current_streak: 0,
       avg_sentiment_30d: null,
@@ -122,10 +219,6 @@ async function getDashboardStats(userId) {
     };
   }
 
-  const sorted = [...journals].sort(
-    (a, b) => new Date(b.createdAt) - new Date(a.createdAt),
-  );
-  const latest = sorted[0];
   const features = computeFeatures(journals);
 
   const uniqueDays = [
@@ -142,24 +235,27 @@ async function getDashboardStats(userId) {
     } else break;
   }
 
+  // CHANGED: burnout_change_this_week now compares averages of AIPrediction
+  // snapshots (grouped by the date each recalculation happened), not journal
+  // dates — since predictions fire on every mutation, not per-journal.
   const sevenAgo = new Date();
   sevenAgo.setDate(sevenAgo.getDate() - 7);
   const fourteenAgo = new Date();
   fourteenAgo.setDate(fourteenAgo.getDate() - 14);
+
+  const [thisWeekPredictions, lastWeekPredictions] = await Promise.all([
+    AIPrediction.find({ userId, createdAt: { $gte: sevenAgo } }),
+    AIPrediction.find({
+      userId,
+      createdAt: { $gte: fourteenAgo, $lt: sevenAgo },
+    }),
+  ]);
   const avg = (arr) =>
     arr.length
-      ? arr.reduce((s, j) => s + j.burnout_percentage, 0) / arr.length
+      ? arr.reduce((s, p) => s + p.burnout_percentage, 0) / arr.length
       : null;
-  const thisWeekAvg = avg(
-    journals.filter((j) => new Date(j.createdAt) >= sevenAgo),
-  );
-  const lastWeekAvg = avg(
-    journals.filter(
-      (j) =>
-        new Date(j.createdAt) >= fourteenAgo &&
-        new Date(j.createdAt) < sevenAgo,
-    ),
-  );
+  const thisWeekAvg = avg(thisWeekPredictions);
+  const lastWeekAvg = avg(lastWeekPredictions);
 
   const ascSorted = [...journals].sort(
     (a, b) => new Date(a.createdAt) - new Date(b.createdAt),
@@ -178,7 +274,7 @@ async function getDashboardStats(userId) {
 
   return {
     total_journal: totalJournal,
-    burnout_probability: roundBurnoutPercentage(latest.burnout_percentage),
+    burnout_probability: roundBurnoutPercentage(burnout_probability),
     burnout_change_this_week:
       thisWeekAvg !== null && lastWeekAvg !== null
         ? thisWeekAvg - lastWeekAvg
@@ -193,20 +289,25 @@ async function getDashboardStats(userId) {
 }
 
 async function getBurnoutTrend(userId, days = 14) {
-  const journals = await getJournalsSince(userId, days);
-  
-  const groups = new Map();
-  journals.forEach((j) => {
-    const key = toDateString(j.createdAt);
-    if (!groups.has(key)) groups.set(key, { sum: 0, count: 0 });
-    const entry = groups.get(key);
-    entry.sum += j.burnout_percentage;
-    entry.count += 1;
-  });
+  // CHANGED: entirely sourced from AIPrediction's own createdAt timeline now —
+  // this represents "how the score changed over time" (each mutation event),
+  // not "burnout per journal entry".
+  const since = new Date();
+  since.setDate(since.getDate() - days);
+  const predictions = await AIPrediction.find({
+    userId,
+    createdAt: { $gte: since },
+  }).sort({ createdAt: 1 });
 
-  const map = new Map();
-  groups.forEach((value, key) => {
-    map.set(key, value.sum / value.count);
+  // Use the latest prediction in each day (most recent createdAt),
+  // not the average of that day's snapshots.
+  const latestPerDay = new Map();
+  predictions.forEach((p) => {
+    const key = toDateString(p.createdAt);
+    const existing = latestPerDay.get(key);
+    if (!existing || new Date(p.createdAt) > new Date(existing.createdAt)) {
+      latestPerDay.set(key, p);
+    }
   });
 
   const result = [];
@@ -214,13 +315,11 @@ async function getBurnoutTrend(userId, days = 14) {
     const d = new Date();
     d.setDate(d.getDate() - i);
     const key = toDateString(d);
-    const value = map.get(key);
+    const p = latestPerDay.get(key);
+    const value = p ? p.burnout_percentage : null;
     result.push({
       date: key,
-      burnout_percentage:
-        value !== undefined && value !== null
-          ? roundBurnoutPercentage(value)
-          : null,
+      burnout_percentage: value !== null ? roundBurnoutPercentage(value) : null,
     });
   }
   return result;
@@ -234,14 +333,17 @@ async function getCalendarHeatmap(userId) {
   const endOfWeek = new Date(startOfWeek);
   endOfWeek.setDate(startOfWeek.getDate() + 7);
 
-  const journals = await Journal.find({
+  // CHANGED: heatmap now reflects "did the burnout score change on this day"
+  // (i.e. was there any journal mutation), not "burnout of journals written
+  // that day" — those are different questions now.
+  const predictions = await AIPrediction.find({
     userId,
     createdAt: { $gte: startOfWeek, $lt: endOfWeek },
   });
   const map = new Map(
-    journals.map((j) => [
-      toDateString(j.createdAt),
-      getBurnoutLabel(j.burnout_percentage),
+    predictions.map((p) => [
+      toDateString(p.createdAt),
+      getBurnoutLabel(p.burnout_percentage),
     ]),
   );
 
@@ -256,7 +358,16 @@ async function getCalendarHeatmap(userId) {
 async function getRecommendationActivities(userId) {
   const journals = await getJournalsSince(userId, 30);
   if (journals.length === 0) return [];
-  const latestBurnout = journals[0].burnout_percentage || 0;
+
+  // CHANGED: latestBurnout is the single latest AIPrediction for this user —
+  // there is no "journals[0].burnout_percentage" anymore.
+  const latestPrediction = await AIPrediction.findOne({ userId }).sort({
+    createdAt: -1,
+  });
+  const latestBurnout = latestPrediction
+    ? latestPrediction.burnout_percentage
+    : 0;
+
   return getRecommendations(computeFeatures(journals), latestBurnout);
 }
 
@@ -269,56 +380,89 @@ async function getAnalytics(userId, granularity = "week", periods = 10) {
         : periods * 30;
   const journals = await getJournalsSince(userId, daysBack);
   return aggregateByGranularity(journals, granularity);
+  // NOT CHANGED — flagged below (bug warning #2), since I can't see whether
+  // aggregateByGranularity reads burnout_percentage off journal objects.
 }
 
 async function generateExportData(userId, period) {
   const daysBack = period === "month" ? 30 : 7;
+
+  // CHANGED: export now reports "journal count + sentiment" (still per-journal,
+  // still valid) alongside "burnout snapshots" (per-prediction-event, no longer
+  // per-journal) as two separate date-grouped series, joined by date.
   const journals = await getJournalsSince(userId, daysBack);
-  
-  const groups = new Map();
-  journals.forEach(j => {
-    const date = new Date(j.createdAt).toISOString().split("T")[0];
-    if (!groups.has(date)) groups.set(date, []);
-    groups.get(date).push(j);
+
+  const since = new Date();
+  since.setDate(since.getDate() - daysBack);
+  const predictions = await AIPrediction.find({
+    userId,
+    createdAt: { $gte: since },
   });
-  
-  const results = Array.from(groups.entries())
-    .sort(([a], [b]) => (a > b ? 1 : -1))
-    .map(([date, entries]) => {
-      const avgSentiment = entries.reduce((sum, e) => sum + e.sentiment, 0) / entries.length;
-      const avgBurnout = entries.reduce((sum, e) => sum + e.burnout_percentage, 0) / entries.length;
+
+  const journalGroups = new Map();
+  journals.forEach((j) => {
+    const date = new Date(j.createdAt).toISOString().split("T")[0];
+    if (!journalGroups.has(date)) journalGroups.set(date, []);
+    journalGroups.get(date).push(j);
+  });
+
+  const predictionGroups = new Map();
+  predictions.forEach((p) => {
+    const date = new Date(p.createdAt).toISOString().split("T")[0];
+    if (!predictionGroups.has(date)) predictionGroups.set(date, []);
+    predictionGroups.get(date).push(p);
+  });
+
+  const allDates = new Set([
+    ...journalGroups.keys(),
+    ...predictionGroups.keys(),
+  ]);
+
+  const results = Array.from(allDates)
+    .sort((a, b) => (a > b ? 1 : -1))
+    .map((date) => {
+      const entries = journalGroups.get(date) || [];
+      const dayPredictions = predictionGroups.get(date) || [];
+
+      const avgSentiment = entries.length
+        ? entries.reduce((sum, e) => sum + e.sentiment, 0) / entries.length
+        : null;
+      // Use the latest prediction for the day (most recent createdAt)
+      const latestPred = dayPredictions.length
+        ? dayPredictions.reduce((a, b) =>
+            new Date(a.createdAt) > new Date(b.createdAt) ? a : b,
+          )
+        : null;
+      const avgBurnout = latestPred ? latestPred.burnout_percentage : null;
+
       return {
         date,
-        sentiment: Number(avgSentiment.toFixed(2)),
-        burnout: Number(avgBurnout.toFixed(2)),
-        count: entries.length
+        sentiment:
+          avgSentiment !== null ? Number(avgSentiment.toFixed(2)) : null,
+        burnout: avgBurnout !== null ? Number(avgBurnout.toFixed(2)) : null,
+        count: entries.length,
       };
     });
 
-  // Create Excel Workbook
   const workbook = new exceljs.Workbook();
-  const worksheet = workbook.addWorksheet('Analytics Report');
+  const worksheet = workbook.addWorksheet("Analytics Report");
 
-  // Define Columns
   worksheet.columns = [
-    { header: 'Tanggal', key: 'date', width: 20 },
-    { header: 'Nilai Sentimen', key: 'sentiment', width: 20 },
-    { header: 'Probabilitas Burnout (%)', key: 'burnout', width: 25 },
-    { header: 'Jumlah Jurnal', key: 'count', width: 15 }
+    { header: "Tanggal", key: "date", width: 20 },
+    { header: "Nilai Sentimen", key: "sentiment", width: 20 },
+    { header: "Probabilitas Burnout (%)", key: "burnout", width: 25 },
+    { header: "Jumlah Jurnal", key: "count", width: 15 },
   ];
 
-  // Style Header Row
   worksheet.getRow(1).font = { bold: true };
   worksheet.getRow(1).fill = {
-    type: 'pattern',
-    pattern: 'solid',
-    fgColor: { argb: 'FFE0E0E0' }
+    type: "pattern",
+    pattern: "solid",
+    fgColor: { argb: "FFE0E0E0" },
   };
 
-  // Add Rows
   worksheet.addRows(results);
 
-  // Return buffer
   const buffer = await workbook.xlsx.writeBuffer();
   return buffer;
 }
@@ -336,4 +480,5 @@ module.exports = {
   getAnalytics,
   getJournalsSince,
   generateExportData,
+  getSentimentLabel,
 };
