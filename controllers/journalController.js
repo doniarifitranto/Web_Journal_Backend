@@ -44,6 +44,14 @@ exports.getJournalById = async (req, res) => {
 
 exports.updateJournal = async (req, res) => {
   try {
+    const { title, journal_text } = req.body;
+    if (title !== undefined && (!title || title.trim() === '')) {
+      return res.status(400).json({ success: false, message: "judul jurnal harus diisi" });
+    }
+    if (journal_text !== undefined && (!journal_text || journal_text.trim() === '')) {
+      return res.status(400).json({ success: false, message: "deskripsi jurnal harus diisi" });
+    }
+
     const journal = await journalService.update(req.user._id, req.params.id, req.body);
     if (!journal) {
       return res.status(404).json({ success: false, message: "Journal not found" });

@@ -26,6 +26,11 @@ const register = async (req, res) => {
       return res.status(400).json({ message: "Please fill all fields" });
     }
 
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(email)) {
+      return res.status(400).json({ message: "Invalid email format" });
+    }
+
     if (password.length < 8) {
       return res
         .status(400)
